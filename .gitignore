@@ -1,0 +1,38 @@
+# Build & packaging outputs
+.nsh/
+target/
+dist/
+release-assets/
+all-assets/
+**/*.rs.bk
+*.pdb
+
+# Downloaded / local installer & runtime artifacts (prevent large binary commits)
+*.msix
+*.dmg
+*.nupkg
+*.asar
+*.iss
+*.part
+*.cfold.*
+
+# Node / TypeScript caches
+node_modules/
+*.tsbuildinfo
+
+# Environment & logs
+.env
+.env.local
+.env.*.local
+*.log
+
+# IDE & OS metadata
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini

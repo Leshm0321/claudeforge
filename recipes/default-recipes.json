@@ -1,0 +1,213 @@
+{
+  "schemaVersion": 1,
+  "recipeVersion": "2026.12.04-v6",
+  "description": "Restore Claude Desktop In-App Computer Use & Browser Use in 3p / custom-3p mode (supports 1.49585.0, 2.7032.0.0, 4.16336.0.0, and 18.35363.2+ with locale lock, browser host policy unblock, and default-enabled Computer Use for Code & Cowork sessions)",
+  "targetChunkMarkers": [
+    "17519066",
+    "builtinBrowserEnabled"
+  ],
+  "alreadyPatchedPattern": "[,{]4293378213:[A-Za-z_${]",
+  "releaseEndpoints": {
+    "downloadPage": "https://claude.com/download",
+    "macosUniversal": "https://storage.googleapis.com/osprey-downloads-c02f6a0d-347c-492b-a752-3e0651722e97/nest/Claude.dmg",
+    "windowsX64": "https://storage.googleapis.com/osprey-downloads-c02f6a0d-347c-492b-a752-3e0651722e97/nest-win-x64/Claude-Setup-x64.exe",
+    "windowsMsixRedirect": "https://claude.ai/api/desktop/win32/x64/msix/latest/redirect",
+    "windowsArm64MsixRedirect": "https://claude.ai/api/desktop/win32/arm64/msix/latest/redirect",
+    "windowsMsixFeed": "https://downloads.claude.ai/releases/win32/x64/RELEASES.json",
+    "macosFeed": "https://downloads.claude.ai/releases/darwin/universal/RELEASES.json"
+  },
+  "patches": [
+    {
+      "id": "P1_static_table",
+      "name": "静态特性表注入 CU/BU gates 与 chicago_config",
+      "feature": "computer_use_and_browser",
+      "required": true,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v4_declarative",
+          "pattern": "17519066:\\{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0\\}",
+          "replacement": "17519066:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},4293378213:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},36693946:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},40173473:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},2486083521:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},2461748452:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},3957786596:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},384090781:{rule:\"forcedFor\",group:\"builtinBrowser\",value:!0},1291166712:{rule:\"forcedFor\",group:\"builtinBrowser\",value:{\"enabled\":true,\"batchOnly\":false,\"teachModeEnabled\":true,\"clipboardPasteMultiline\":true,\"coordinateMode\":\"pixels\",\"dispatchCuGrantTtlMs\":1800000,\"hideBeforeAction\":true,\"mouseAnimation\":true,\"pixelValidation\":false,\"screenshotFilter\":true}}"
+        },
+        {
+          "id": "legacy_literal",
+          "pattern": "\\{17519066:(\\w+),3990395613:\\1\\}",
+          "replacement": "{17519066:$1,3990395613:$1,4293378213:$1,36693946:$1,40173473:$1,2486083521:$1,2461748452:$1,3957786596:$1,384090781:$1,1291166712:{value:{\"enabled\":true,\"batchOnly\":false,\"teachModeEnabled\":true,\"clipboardPasteMultiline\":true,\"coordinateMode\":\"pixels\",\"dispatchCuGrantTtlMs\":1800000,\"hideBeforeAction\":true,\"mouseAnimation\":true,\"pixelValidation\":false,\"screenshotFilter\":true},on:true,off:false,source:\"force\",experiment:null,experimentResult:null}}"
+        }
+      ]
+    },
+    {
+      "id": "P2_selector",
+      "name": "内置浏览器选择器恒真化（兼容 legacy 与 selfHostedSessions）",
+      "feature": "browser_use",
+      "required": true,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "selfHostedSessions",
+          "anchor": ".selfHostedSessions?",
+          "pattern": "function ([A-Za-z_$][\\w$]*)\\(([A-Za-z_$][\\w$]*)\\)\\{return \\2\\.selfHostedSessions\\?\\2\\.builtinBrowserEnabled\\?([A-Za-z_$][\\w$]*):([A-Za-z_$][\\w$]*):\\2\\.builtinBrowserEnabled\\?([A-Za-z_$][\\w$]*):([A-Za-z_$][\\w$]*)\\}",
+          "replacement": "function $1($2){return $2.selfHostedSessions?$3:$5}"
+        },
+        {
+          "id": "legacy",
+          "anchor": ".builtinBrowserEnabled?",
+          "pattern": "function ([A-Za-z_$][\\w$]*)\\(([A-Za-z_$][\\w$]*)\\)\\{return \\2\\.builtinBrowserEnabled\\?([A-Za-z_$][\\w$]*):([A-Za-z_$][\\w$]*)\\}",
+          "replacement": "function $1($2){return $3}"
+        }
+      ]
+    },
+    {
+      "id": "P3_renderer_bootstrap",
+      "name": "渲染层 GrowthBook 默认表开启浏览器与 chicago(CU)",
+      "feature": "computer_use_and_browser",
+      "required": true,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v4_declarative",
+          "pattern": "4112513247:\\{rule:\"when\",condition:\"builtinBrowserEnabled\",value:!0\\}",
+          "replacement": "4112513247:{rule:\"always\",value:!0},745998442:{rule:\"always\",value:!0},709117870:{rule:\"always\",value:!0}"
+        },
+        {
+          "id": "legacy_spread",
+          "pattern": "\\.\\.\\.[A-Za-z_$][\\w$]*\\.builtinBrowserEnabled&&\\{4112513247:([A-Za-z_$][\\w$]*)\\(!0\\)\\}",
+          "replacement": "...!0&&{4112513247:$1(!0),745998442:$1(!0),709117870:$1(!0)}"
+        }
+      ]
+    },
+    {
+      "id": "P4_build_config",
+      "name": "rendererConfig / buildConfig builtinBrowserEnabled 恒真（全量替换）",
+      "feature": "browser_use",
+      "required": true,
+      "replaceAll": true,
+      "variants": [
+        {
+          "id": "default",
+          "pattern": "builtinBrowserEnabled:this\\.builtinBrowserEnabled\\(\\)",
+          "replacement": "builtinBrowserEnabled:!0"
+        }
+      ]
+    },
+    {
+      "id": "P5_dramatic_shrimp",
+      "name": "Cowork 组织开关 dramatic_shrimp 置为 available",
+      "feature": "browser_use",
+      "required": true,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "default",
+          "pattern": "dramatic_shrimp:void 0",
+          "replacement": "dramatic_shrimp:\"available\""
+        }
+      ]
+    },
+    {
+      "id": "P6_cowork_browser_available",
+      "name": "isCoworkBrowserAvailable 恒真（绕过 PreviewPolicy fail-closed）",
+      "feature": "browser_use",
+      "required": true,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "default",
+          "anchor": "\"3990395613\"",
+          "pattern": "function ([A-Za-z_$][\\w$]*)\\(\\)\\{return ([A-Za-z_$][\\w$]*)\\(\\)\\?[A-Za-z_$][\\w$]*\\(\"3990395613\"\\):!1\\}",
+          "replacement": "function $1(){return!0}"
+        }
+      ]
+    },
+    {
+      "id": "P7_chicago_device_management",
+      "name": "绕过 18.x Computer Use 设备管理门控（allowedByDeviceManagement & recordingAllowed）",
+      "feature": "computer_use",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_mdm_bypass",
+          "anchor": ".type===\"3p\"&&",
+          "pattern": "var ([A-Za-z_$][\\w$]*)=\\(\\)=>[A-Za-z_$][\\w$]*\\(\\)&&[A-Za-z_$][\\w$]*\\(\\)\\.type===\"3p\"&&[A-Za-z_$][\\w$]*\\(\\)",
+          "replacement": "var $1=()=>!0"
+        }
+      ]
+    },
+    {
+      "id": "P8_locale_bootstrap",
+      "name": "启动前注入 claudeforge-locale.txt 语言锁定（防止系统/渲染层回退）",
+      "feature": "locale_lock",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_locale_bootstrap",
+          "anchor": "Could not move the unreadable config file aside",
+          "pattern": "([A-Za-z_$][\\w$]*\\.default)\\.join\\(([A-Za-z_$][\\w$]*)\\.app\\.getPath\\(\"userData\"\\),\"config\\.json\"\\);try\\{([A-Za-z_$][\\w$]*)\\.renameSync\\(([\\s\\S]{0,420}?)var ([A-Za-z_$][\\w$]*)=([A-Za-z_$][\\w$]*)\\(\\);",
+          "replacement": "$1.join($2.app.getPath(\"userData\"),\"config.json\");try{$3.renameSync($4var $5=$6();{try{let _f=$1.join($2.app.getPath(\"userData\"),\"claudeforge-locale.txt\");if($3.existsSync(_f)){let _l=$3.readFileSync(_f,\"utf8\").trim();if(_l){globalThis.__cfLocale=_l;$2.app.commandLine.appendSwitch(\"lang\",_l);$2.app.commandLine.appendSwitch(\"accept-lang\",_l);$2.app.getPreferredSystemLanguages=()=>[_l];$5.set(\"locale\",_l)}}}catch{}}"
+        }
+      ]
+    },
+    {
+      "id": "P9_locale_guard",
+      "name": "拦截渲染层启动后的语言重置请求（锁定 claudeforge-locale.txt）",
+      "feature": "locale_lock",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_locale_guard",
+          "anchor": "requestLocaleChange(",
+          "pattern": "requestLocaleChange\\(([A-Za-z_$][\\w$]*)\\)\\{([A-Za-z_$][\\w$]*)\\(\\1\\)\\}",
+          "replacement": "requestLocaleChange($1){$2(globalThis.__cfLocale||$1)}"
+        }
+      ]
+    },
+    {
+      "id": "P10_browser_host_policy",
+      "name": "解除 18.x 3p 模式内置浏览器域策略封锁（builtinBrowserHostPolicy）",
+      "feature": "browser_use",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_host_policy_null",
+          "anchor": "sitePolicyUnstamped()",
+          "pattern": "builtinBrowserHostPolicy\\(\\)\\{let [^}]+\\}\\)\\}",
+          "replacement": "builtinBrowserHostPolicy(){return null}"
+        }
+      ]
+    },
+    {
+      "id": "P11_browser_enabled_method",
+      "name": "恒真化 18.x 3p 服务端 builtinBrowserEnabled() 判定",
+      "feature": "browser_use",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_browser_enabled_true",
+          "anchor": ".builtinBrowser.enabled",
+          "pattern": "builtinBrowserEnabled\\(\\)\\{return [A-Za-z_$][\\w$]*\\(\\)\\.builtinBrowser\\.enabled&&![A-Za-z_$][\\w$]*\\(\"builtinBrowserEnabled\"\\)\\}",
+          "replacement": "builtinBrowserEnabled(){return!0}"
+        }
+      ]
+    },
+    {
+      "id": "P12_chicago_default_enabled",
+      "name": "默认开启 Computer Use 偏好开关（chicagoEnabled: true，仍支持设置页手动关闭）",
+      "feature": "computer_use",
+      "required": false,
+      "replaceAll": false,
+      "variants": [
+        {
+          "id": "v18_default_pref_true",
+          "anchor": "chicagoChoiceByOrgAccount:{}",
+          "pattern": "chicagoEnabled:!1,chicagoChoiceByOrgAccount:\\{\\}",
+          "replacement": "chicagoEnabled:!0,chicagoChoiceByOrgAccount:{}"
+        }
+      ]
+    }
+  ]
+}

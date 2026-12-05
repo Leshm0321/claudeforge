@@ -1,0 +1,143 @@
+name: Release (macOS & Windows)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-core:
+    name: Test Core & Recipes
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run Rust unit tests
+        run: cargo test -p claudeforge-core -p claudeforge-cli
+
+  package:
+    name: Package ${{ matrix.name }}
+    needs: test-core
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS-universal
+            os: macos-latest
+            target: macos
+          - name: Windows-x64
+            os: windows-latest
+            target: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install nsh CLI (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          curl -fsSL https://nsh.dev/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
+
+      - name: Install nsh CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          irm https://nsh.dev/install.ps1 | iex
+          echo "$env:LOCALAPPDATA\nsh\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Verify nsh CLI
+        run: nsh --version
+
+      - name: Type-check & verify NSH app
+        run: nsh check
+
+      - name: Run NSH headless UI tests
+        run: nsh test
+
+      - name: Build release CLI binary
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+          CARGO_PROFILE_RELEASE_PANIC: abort
+        run: cargo build --release -p claudeforge-cli
+
+      - name: Package desktop app with nsh package
+        env:
+          CARGO_PROFILE_RELEASE_OPT_LEVEL: z
+          CARGO_PROFILE_RELEASE_LTO: thin
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
+          CARGO_PROFILE_RELEASE_STRIP: "true"
+          CARGO_PROFILE_RELEASE_PANIC: abort
+        run: nsh package --target ${{ matrix.target }} --icon assets/icon.png --out dist
+
+      - name: Archive macOS .app bundle
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release-assets
+          if [ -d "dist/ClaudeForge.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/ClaudeForge.app release-assets/ClaudeForge-macos.zip
+          else
+            cp -R dist/*.zip release-assets/ 2>/dev/null || cp -R dist/* release-assets/
+          fi
+          cp target/release/claudeforge release-assets/claudeforge-macos
+          (cd release-assets && shasum -a 256 * > SHA256SUMS-macos.txt)
+
+      - name: Collect Windows artifacts & build single-file setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1)
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($iscc -and (Test-Path "dist\ClaudeForge.iss")) {
+            Write-Host "Building single-file Windows installer via Inno Setup..."
+            & $iscc "dist\ClaudeForge.iss"
+          }
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          if (Test-Path "dist\ClaudeForge.zip") {
+            Copy-Item "dist\ClaudeForge.zip" "release-assets\ClaudeForge-windows-x64.zip" -Force
+          }
+          $setupExe = Get-ChildItem "dist" -Filter "*.exe" -File | Select-Object -First 1
+          if ($setupExe) {
+            Copy-Item $setupExe.FullName "release-assets\ClaudeForge-Setup-windows-x64.exe" -Force
+          }
+          Copy-Item "target\release\claudeforge.exe" "release-assets\claudeforge-windows-x64.exe" -Force
+          Get-ChildItem "release-assets" -File |
+            Where-Object { $_.Name -notlike "SHA256SUMS*" } |
+            ForEach-Object {
+              $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$h  $($_.Name)"
+            } | Out-File -FilePath "release-assets\SHA256SUMS-windows-x64.txt" -Encoding utf8
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: claudeforge-${{ matrix.name }}
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: all-assets
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: all-assets/*
+          generate_release_notes: true

@@ -1,0 +1,19 @@
+[package]
+name = "nsh-app-claudeforge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = [
+    ".",
+    "crates/claudeforge-core",
+    "crates/claudeforge-cli",
+]
+resolver = "2"
+
+[dependencies]
+nsh-core = "0.6.1"
+claudeforge-core = { path = "crates/claudeforge-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
