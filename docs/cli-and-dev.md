@@ -49,7 +49,7 @@ claudeforge daemon --now
 - **Rust Toolchain**: `stable` (Edition 2024)
   - Windows: Visual Studio Build Tools (*Desktop development with C++*)
   - macOS: Xcode Command Line Tools
-- **NSH CLI** (`0.6.1+`):
+- **NSH CLI** (`0.8.1+`):
   ```bash
   # macOS / Linux
   curl -fsSL https://nsh.dev/install.sh | sh

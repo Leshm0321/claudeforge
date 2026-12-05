@@ -7,7 +7,7 @@
 <p align="center">
   <img alt="Platform" src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-1C1917?style=flat-square" />
   <img alt="Rust" src="https://img.shields.io/badge/Rust-2024%20Edition-D97757?style=flat-square" />
-  <img alt="UI" src="https://img.shields.io/badge/UI-longbridge%2Fnsh%200.6.1-57534E?style=flat-square" />
+  <img alt="UI" src="https://img.shields.io/badge/UI-longbridge%2Fnsh%200.8.1-57534E?style=flat-square" />
   <img alt="Recipe" src="https://img.shields.io/badge/recipes-2026.12.04--v6-047857?style=flat-square" />
   <img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" />
 </p>
