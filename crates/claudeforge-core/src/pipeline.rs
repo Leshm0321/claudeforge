@@ -512,16 +512,17 @@ impl ForgeService {
                 fs::copy(&bak_exe, exe)?;
                 logs.push("已还原原版 claude.exe".into());
             }
-        } else if let Some(old_h) = current_hash
-            && old_h != restore_hash
-        {
+        } else {
+            let old_h = current_hash.unwrap_or_else(|| restore_hash.clone());
             let hits = apply_platform_integrity_and_sign(
                 &install_dir,
                 &old_h,
                 &restore_hash,
                 self.config.macos_sign_identity.as_deref(),
             )?;
-            logs.push(format!("已还原 Info.plist 哈希（{hits} 处）并重新签名"));
+            logs.push(format!(
+                "已还原 Info.plist 与 Electron Framework 完整性哈希（{hits} 处）并重新签名"
+            ));
         }
 
         Ok(RestoreReport {

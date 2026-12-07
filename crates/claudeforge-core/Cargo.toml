@@ -11,6 +11,7 @@ fancy-regex = "0.14"
 hex = "0.4"
 memchr = "2"
 native-tls = "0.2"
+plist = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"

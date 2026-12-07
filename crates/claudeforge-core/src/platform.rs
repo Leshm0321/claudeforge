@@ -3,6 +3,8 @@ use crate::config::ForgeConfig;
 use crate::error::{ForgeError, ForgeResult};
 use crate::recipe::RecipeManifest;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -643,7 +645,151 @@ pub fn launch_claude_app(install_dir: &Path) -> ForgeResult<()> {
     }
 }
 
-/// Update platform integrity hashes (Info.plist on macOS, claude.exe on Windows) and sign/register.
+const ELECTRON_ASAR_INTEGRITY_SENTINEL: &[u8; 32] = b"AGbevlPCksUGKNL8TSn7wGmJEuJsXb2A";
+
+/// Compute the 32-byte SHA-256 digest embedded in macOS `Electron Framework` for `ElectronAsarIntegrity`.
+/// Entries in `Info.plist` (`key + algorithm + hash`) are sorted ascending by key and concatenated as UTF-8.
+pub fn compute_electron_asar_integrity_digest(info_plist_path: &Path) -> ForgeResult<Option<[u8; 32]>> {
+    let val = plist::Value::from_file(info_plist_path)
+        .map_err(|e| ForgeError::Platform(format!("failed to parse {}: {e}", info_plist_path.display())))?;
+    let Some(root) = val.as_dictionary() else {
+        return Ok(None);
+    };
+    let Some(eai) = root.get("ElectronAsarIntegrity").and_then(|v| v.as_dictionary()) else {
+        return Ok(None);
+    };
+
+    let mut entries: BTreeMap<String, (String, String)> = BTreeMap::new();
+    for (k, entry_val) in eai {
+        let Some(dict) = entry_val.as_dictionary() else {
+            return Err(ForgeError::Platform(format!(
+                "ElectronAsarIntegrity entry `{k}` is not a dictionary in {}",
+                info_plist_path.display()
+            )));
+        };
+        let alg = dict
+            .get("algorithm")
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| {
+                ForgeError::Platform(format!(
+                    "ElectronAsarIntegrity entry `{k}` missing string `algorithm`"
+                ))
+            })?;
+        let hash = dict
+            .get("hash")
+            .and_then(|v| v.as_string())
+            .ok_or_else(|| {
+                ForgeError::Platform(format!(
+                    "ElectronAsarIntegrity entry `{k}` missing string `hash`"
+                ))
+            })?;
+        entries.insert(k.clone(), (alg.to_owned(), hash.to_owned()));
+    }
+
+    if entries.is_empty() {
+        return Ok(None);
+    }
+
+    let mut hasher = Sha256::new();
+    for (k, (alg, hash)) in entries {
+        hasher.update(k.as_bytes());
+        hasher.update(alg.as_bytes());
+        hasher.update(hash.as_bytes());
+    }
+    let out: [u8; 32] = hasher.finalize().into();
+    Ok(Some(out))
+}
+
+/// Update `Resources/app.asar` hash in `Contents/Info.plist`, falling back to replacing whatever
+/// hash string is currently recorded under `ElectronAsarIntegrity.Resources/app.asar.hash`.
+pub fn sync_macos_info_plist_asar_hash(
+    info_plist_path: &Path,
+    old_header_hash: &str,
+    new_header_hash: &str,
+) -> ForgeResult<usize> {
+    if !info_plist_path.is_file() {
+        return Ok(0);
+    }
+    let mut hits = if old_header_hash.len() == new_header_hash.len() {
+        replace_exact_hex_in_file(info_plist_path, old_header_hash, new_header_hash)?
+    } else {
+        0
+    };
+    if hits > 0 {
+        return Ok(hits);
+    }
+
+    if let Ok(val) = plist::Value::from_file(info_plist_path)
+        && let Some(existing_hash) = val
+            .as_dictionary()
+            .and_then(|d| d.get("ElectronAsarIntegrity"))
+            .and_then(|v| v.as_dictionary())
+            .and_then(|d| d.get("Resources/app.asar"))
+            .and_then(|v| v.as_dictionary())
+            .and_then(|d| d.get("hash"))
+            .and_then(|v| v.as_string())
+        && existing_hash != new_header_hash
+        && existing_hash.len() == new_header_hash.len()
+    {
+        hits = replace_exact_hex_in_file(info_plist_path, existing_hash, new_header_hash)?;
+    }
+    Ok(hits)
+}
+
+/// Update every Mach-O slice in `Electron Framework` that carries the Electron 45+ integrity sentinel.
+pub fn patch_electron_framework_asar_integrity(
+    framework_path: &Path,
+    new_digest: &[u8; 32],
+) -> ForgeResult<usize> {
+    if !framework_path.is_file() {
+        return Ok(0);
+    }
+    let mut bytes = fs::read(framework_path)?;
+    let finder = memchr::memmem::Finder::new(ELECTRON_ASAR_INTEGRITY_SENTINEL);
+    let mut positions = Vec::new();
+    let mut start = 0usize;
+    while let Some(rel) = finder.find(&bytes[start..]) {
+        let pos = start + rel;
+        positions.push(pos);
+        start = pos + ELECTRON_ASAR_INTEGRITY_SENTINEL.len();
+    }
+
+    let mut patched = 0usize;
+    for pos in positions {
+        if pos + 66 <= bytes.len() && bytes[pos + 32] == 0x01 && bytes[pos + 33] == 0x01 {
+            bytes[pos + 34..pos + 66].copy_from_slice(new_digest);
+            patched += 1;
+        }
+    }
+
+    if patched > 0 {
+        fs::write(framework_path, &bytes)?;
+    }
+    Ok(patched)
+}
+
+/// Recompute the `ElectronAsarIntegrity` digest from `Contents/Info.plist` and write it into
+/// `Contents/Frameworks/Electron Framework.framework/...` across all Mach-O slices.
+pub fn sync_macos_electron_framework_integrity(install_dir: &Path) -> ForgeResult<usize> {
+    let info_plist = install_dir.join("Contents").join("Info.plist");
+    if !info_plist.is_file() {
+        return Ok(0);
+    }
+    let Some(digest) = compute_electron_asar_integrity_digest(&info_plist)? else {
+        return Ok(0);
+    };
+
+    let fw_dir = install_dir
+        .join("Contents")
+        .join("Frameworks")
+        .join("Electron Framework.framework");
+    let primary = fw_dir.join("Versions").join("A").join("Electron Framework");
+    let fallback = fw_dir.join("Electron Framework");
+    let framework_path = if primary.is_file() { primary } else { fallback };
+    patch_electron_framework_asar_integrity(&framework_path, &digest)
+}
+
+/// Update platform integrity hashes (Info.plist + Electron Framework on macOS, claude.exe on Windows) and sign/register.
 pub fn apply_platform_integrity_and_sign(
     install_dir: &Path,
     old_header_hash: &str,
@@ -653,15 +799,21 @@ pub fn apply_platform_integrity_and_sign(
     #[cfg(target_os = "macos")]
     {
         let contents = install_dir.join("Contents");
-        let mut updated = 0usize;
+        let root_plist = contents.join("Info.plist");
+        let mut updated =
+            sync_macos_info_plist_asar_hash(&root_plist, old_header_hash, new_header_hash)?;
         for entry in walkdir::WalkDir::new(&contents)
             .into_iter()
             .filter_map(Result::ok)
         {
-            if entry.file_name() == "Info.plist" && entry.file_type().is_file() {
+            if entry.file_name() == "Info.plist"
+                && entry.file_type().is_file()
+                && entry.path() != root_plist
+            {
                 updated += replace_exact_hex_in_file(entry.path(), old_header_hash, new_header_hash)?;
             }
         }
+        updated += sync_macos_electron_framework_integrity(install_dir)?;
         let identity = macos_sign_identity
             .filter(|s| !s.trim().is_empty())
             .unwrap_or("-");
@@ -1243,6 +1395,160 @@ mod tests {
         fs::write(dir.join("app").join("resources").join("cowork-svc.exe.cfold.1"), b"old").unwrap();
         clean_loose_install_layout(&dir).unwrap();
         assert!(!dir.join("app").exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn computes_electron_asar_integrity_digest_sorted_by_key() {
+        let dir = std::env::temp_dir().join(format!("claudeforge-plist-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let plist_path = dir.join("Info.plist");
+        let app_hash = "1111111111111111111111111111111111111111111111111111111111111111";
+        let ion_hash = "2222222222222222222222222222222222222222222222222222222222222222";
+
+        // Deliberately write ion-dist.asar before app.asar to confirm key sorting.
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>ElectronAsarIntegrity</key>
+  <dict>
+    <key>Resources/ion-dist.asar</key>
+    <dict>
+      <key>algorithm</key>
+      <string>SHA256</string>
+      <key>hash</key>
+      <string>{ion_hash}</string>
+    </dict>
+    <key>Resources/app.asar</key>
+    <dict>
+      <key>algorithm</key>
+      <string>SHA256</string>
+      <key>hash</key>
+      <string>{app_hash}</string>
+    </dict>
+  </dict>
+</dict>
+</plist>
+"#
+        );
+        fs::write(&plist_path, xml).unwrap();
+
+        let digest = compute_electron_asar_integrity_digest(&plist_path)
+            .unwrap()
+            .unwrap();
+        let expected_payload = format!(
+            "Resources/app.asarSHA256{app_hash}Resources/ion-dist.asarSHA256{ion_hash}"
+        );
+        let expected: [u8; 32] = Sha256::digest(expected_payload.as_bytes()).into();
+        assert_eq!(digest, expected);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn patches_universal_electron_framework_slices_and_restores_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "claudeforge-ef-integrity-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let contents = dir.join("Contents");
+        let fw_dir = contents
+            .join("Frameworks")
+            .join("Electron Framework.framework")
+            .join("Versions")
+            .join("A");
+        fs::create_dir_all(&fw_dir).unwrap();
+
+        let orig_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let patched_hash = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let ion_hash = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+
+        let plist_path = contents.join("Info.plist");
+        let make_plist = |h: &str| {
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<dict>
+  <key>ElectronAsarIntegrity</key>
+  <dict>
+    <key>Resources/app.asar</key>
+    <dict>
+      <key>algorithm</key>
+      <string>SHA256</string>
+      <key>hash</key>
+      <string>{h}</string>
+    </dict>
+    <key>Resources/ion-dist.asar</key>
+    <dict>
+      <key>algorithm</key>
+      <string>SHA256</string>
+      <key>hash</key>
+      <string>{ion_hash}</string>
+    </dict>
+  </dict>
+</dict>
+</plist>
+"#
+            )
+        };
+        fs::write(&plist_path, make_plist(orig_hash)).unwrap();
+        let orig_digest = compute_electron_asar_integrity_digest(&plist_path)
+            .unwrap()
+            .unwrap();
+
+        // Build mock universal Mach-O binary containing 2 slices (x86_64 + arm64).
+        let fw_path = fw_dir.join("Electron Framework");
+        let mut fw_bytes = Vec::new();
+        fw_bytes.extend_from_slice(b"SLICE_X86_64_PAD");
+        fw_bytes.extend_from_slice(ELECTRON_ASAR_INTEGRITY_SENTINEL);
+        fw_bytes.extend_from_slice(&[0x01, 0x01]);
+        fw_bytes.extend_from_slice(&orig_digest);
+        fw_bytes.extend_from_slice(b"SLICE_ARM64_PAD");
+        fw_bytes.extend_from_slice(ELECTRON_ASAR_INTEGRITY_SENTINEL);
+        fw_bytes.extend_from_slice(&[0x01, 0x01]);
+        fw_bytes.extend_from_slice(&orig_digest);
+        fw_bytes.extend_from_slice(b"TAIL");
+        fs::write(&fw_path, &fw_bytes).unwrap();
+
+        // Re-patch works even if caller passes a mismatched old_hash fallback.
+        let hits = sync_macos_info_plist_asar_hash(&plist_path, "0000", patched_hash).unwrap();
+        assert_eq!(hits, 1);
+        let new_digest = compute_electron_asar_integrity_digest(&plist_path)
+            .unwrap()
+            .unwrap();
+        assert_ne!(new_digest, orig_digest);
+
+        let updated_slices = sync_macos_electron_framework_integrity(&dir).unwrap();
+        assert_eq!(updated_slices, 2);
+
+        let updated_fw = fs::read(&fw_path).unwrap();
+        let pos1 = memchr::memmem::find(&updated_fw, ELECTRON_ASAR_INTEGRITY_SENTINEL).unwrap();
+        let pos2 = pos1
+            + 32
+            + memchr::memmem::find(&updated_fw[pos1 + 32..], ELECTRON_ASAR_INTEGRITY_SENTINEL)
+                .unwrap();
+        assert_eq!(&updated_fw[pos1 + 34..pos1 + 66], &new_digest);
+        assert_eq!(&updated_fw[pos2 + 34..pos2 + 66], &new_digest);
+
+        // Restore back to original hash -> both slices must match orig_digest byte-for-byte.
+        sync_macos_info_plist_asar_hash(&plist_path, patched_hash, orig_hash).unwrap();
+        let restored_slices = sync_macos_electron_framework_integrity(&dir).unwrap();
+        assert_eq!(restored_slices, 2);
+        let restored_fw = fs::read(&fw_path).unwrap();
+        assert_eq!(restored_fw, fw_bytes);
+
+        // Older Electron Framework without sentinel returns 0 cleanly.
+        let legacy_fw = dir.join("LegacyFramework");
+        fs::write(&legacy_fw, b"NO_SENTINEL_HERE").unwrap();
+        assert_eq!(
+            patch_electron_framework_asar_integrity(&legacy_fw, &new_digest).unwrap(),
+            0
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
