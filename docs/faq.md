@@ -43,8 +43,27 @@ Windows runs `CoworkVMService` (`NT AUTHORITY\SYSTEM`) in the background, holdin
 
 ---
 
-### 5. What should I check when verifying Computer Use & Browser Use?
+### 5. Why does macOS Computer Use still report `Accessibility permission(s) are still not granted` after enabling the toggle?
+
+macOS TCC stores not only the toggle and bundle ID (`com.anthropic.claudefordesktop`), but also a code-signing requirement (`csreq`). Official builds carry Anthropic's Developer ID (`TeamIdentifier=Q6L2SF6YDW`), whereas default re-signing uses ad-hoc signing (`Signature=adhoc`, `TeamIdentifier=not set`). **Official macOS grants cannot be inherited by a re-signed app.**
+
+**How to recover via normal macOS settings (no TCC database edits or `tccutil reset`):**
+1. **Quit** both Claude and any launcher wrapper (such as **Claude Magpie**).
+2. Open **System Settings → Privacy & Security → Accessibility**.
+3. Select the existing **`Claude`** entry and click **`−`** to **remove** the old Anthropic-signed entry (leaving it on does not re-bind the `csreq` requirement).
+4. Click **`+`** and add the **exact `.app` bundle that actually runs** (inspect via `claudeforge diagnose`):
+   - Standard install: `/Applications/Claude.app`
+   - Claude Magpie nested copy: press `⌘⇧G` in the file picker and enter `/Applications/Claude Magpie.app/Contents/Helpers/Claude.app` (replace with your Magpie path).
+5. Ensure the toggle is enabled, relaunch Claude/Magpie, and verify by requesting an actual **Computer Use screenshot** (not just `chicago enabled=true` in logs).
+
+**Known limitations & re-patching behavior:**
+- Default ad-hoc (`-`) generates a new `CDHash` each time ClaudeForge re-patches/re-signs, so updating/re-patching with ad-hoc signing generally requires repeating steps 1–5.
+- If you configure a persistent local certificate in `macosSignIdentity` (`~/Library/Application Support/ClaudeForge/config.json`), you still cannot inherit Anthropic's official grant (you must remove & re-add once), but keeping a stable certificate chain avoids `CDHash` churn across future re-patches (requires real-device verification per macOS version).
+
+---
+
+### 6. What should I check when verifying Computer Use & Browser Use?
 
 1. After ClaudeForge finishes and relaunches Claude Desktop, **start a fresh Code or Cowork session** (older sessions retain the MCP tool list cached before patching).
-2. Run `claudeforge verify` to confirm `chicago enabled=true` in `main.log`.
-3. Ask Claude to take a screenshot of your desktop (Computer Use) or open an external URL in the Browser pane (Browser Use).
+2. Run `claudeforge diagnose` (and `claudeforge --app-path "<path>" diagnose` for nested Magpie bundles) to confirm patch gates, target signature, and actual running bundle path.
+3. Ask Claude to take a real screenshot of your desktop (Computer Use) or open an external URL in the Browser pane (Browser Use).

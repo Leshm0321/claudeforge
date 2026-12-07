@@ -6,9 +6,9 @@ use crate::platform::{
     EnvironmentDiagnosis, LogVerifyReport, apply_claude_locale, apply_platform_integrity_and_sign,
     clear_claude_locale_lock, copy_packaged_layout_to_loose, default_install_dir,
     detect_installed_version, diagnose_environment, extract_zip_package,
-    find_packaged_windows_claude_dir, launch_claude_app, quit_claude_app,
-    register_windows_loose_layout, repair_opc_encoded_paths, resolve_asar_and_exe,
-    verify_main_logs,
+    find_packaged_windows_claude_dir, inspect_macos_code_sign, launch_claude_app,
+    quit_claude_app, register_windows_loose_layout, repair_opc_encoded_paths,
+    resolve_asar_and_exe, verify_main_logs, describe_macos_resign_identity_warning,
 };
 use crate::recipe::{PatchStatus, PatchStepResult, RecipeManifest, apply_recipe};
 use crate::resolver::{
@@ -331,6 +331,16 @@ impl ForgeService {
         let version = detect_installed_version(&install_dir).unwrap_or_else(|| "unknown".into());
         log_step(&mut logs, &mut emit, format!("检测到本地版本: {version}"));
 
+        if cfg!(target_os = "macos") {
+            let current_sign = inspect_macos_code_sign(&install_dir);
+            if let Some(warning) = describe_macos_resign_identity_warning(
+                current_sign.as_ref(),
+                self.config.macos_sign_identity.as_deref(),
+            ) {
+                log_step(&mut logs, &mut emit, format!("⚠ {warning}"));
+            }
+        }
+
         // Step 2: Ensure pristine backup (idempotent source of truth)
         let had_backup = self.backups.has_backup(&version);
         let backup_rec = self
@@ -442,6 +452,19 @@ impl ForgeService {
             &mut emit,
             format!("已更新平台完整性哈希（{hits} 处）并完成签名/校验适配"),
         );
+        if cfg!(target_os = "macos") {
+            let post_sign = inspect_macos_code_sign(&install_dir)
+                .map(|s| s.summary)
+                .unwrap_or_else(|| "已重签".into());
+            log_step(
+                &mut logs,
+                &mut emit,
+                format!(
+                    "⚠ macOS 重签后状态: {} ({post_sign})。系统辅助功能权限未验证，请以目标副本内实际截图为准（若报未授权，请在 系统设置→辅助功能 移除旧 Claude 后重新添加实际运行的 .app）",
+                    install_dir.display()
+                ),
+            );
+        }
 
         self.config.last_build_at = Some(Utc::now());
         let _ = self.config.save();

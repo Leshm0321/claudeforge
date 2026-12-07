@@ -7,7 +7,25 @@ interface DiagItem {
   key: string;
   label: string;
   ok: boolean;
+  status?: "ok" | "warn" | "unverified" | "error";
   detail: string;
+}
+
+interface MacosCodeSignInfo {
+  targetPath: string;
+  identifier?: string | null;
+  teamIdentifier?: string | null;
+  signatureKind: string;
+  authorities: string[];
+  cdhash?: string | null;
+  summary: string;
+}
+
+interface RunningAppBundle {
+  pid: number;
+  bundlePath: string;
+  executablePath: string;
+  codeSign?: MacosCodeSignInfo | null;
 }
 
 interface EnvDiagnosis {
@@ -21,6 +39,8 @@ interface EnvDiagnosis {
   developerModeEnabled: boolean | null;
   declaredLocales: string[];
   currentClaudeLocale: string | null;
+  targetCodeSign?: MacosCodeSignInfo | null;
+  runningApps?: RunningAppBundle[];
   checks: DiagItem[];
   logVerify: {
     chicagoEnabled: boolean;
@@ -674,6 +694,25 @@ function App() {
                 <ActionButton label="从官网获取并构建" onPress={() => handleManualBuild(true)} />
                 <ActionButton label="一键回滚原版" variant="danger" onPress={() => handleRestore("")} />
               </View>
+              {diag().os === "macos" && (
+                <View
+                  style={{
+                    padding: 8,
+                    borderRadius: 8,
+                    backgroundColor: "#FFFBEB",
+                    borderWidth: 1,
+                    borderColor: "#FDE68A",
+                    gap: 2,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: "600", color: "#92400E" }}>
+                    macOS 重签与系统辅助功能提示
+                  </Text>
+                  <Text style={{ fontSize: 10, color: "#92400E" }}>
+                    补丁会重签目标 Claude.app，签名身份与 csreq 将不再匹配官方版；已有辅助功能授权不会保留，重签后请移除旧 Claude 条目并重新添加实际运行的 .app 后以截图验收。
+                  </Text>
+                </View>
+              )}
             </Card>
 
             {/* Official Version Picker */}
@@ -1037,24 +1076,43 @@ function App() {
               <Text style={{ fontSize: 15, fontWeight: "700", color: THEME.ink }}>本机环境诊断</Text>
               <ActionButton label="刷新体检" compact onPress={refreshAll} />
             </View>
-            {diag().checks.map((c) => (
-              <View
-                style={{
-                  padding: 10,
-                  borderRadius: 8,
-                  backgroundColor: THEME.cardSubtle,
-                  borderWidth: 1,
-                  borderColor: THEME.border,
-                  gap: 4,
-                }}
-              >
-                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                  <Text style={{ fontSize: 12, fontWeight: "600", color: THEME.ink }}>{c.label}</Text>
-                  <StatusPill label={c.ok ? "正常" : "待处理"} tone={c.ok ? "success" : "warn"} />
+            {diag().checks.map((c) => {
+              const st = c.status ?? (c.ok ? "ok" : "warn");
+              const pillLabel =
+                st === "ok"
+                  ? "正常"
+                  : st === "unverified"
+                    ? "未验证"
+                    : st === "error"
+                      ? "异常"
+                      : "待处理";
+              const pillTone: Tone =
+                st === "ok"
+                  ? "success"
+                  : st === "unverified"
+                    ? "neutral"
+                    : st === "error"
+                      ? "danger"
+                      : "warn";
+              return (
+                <View
+                  style={{
+                    padding: 10,
+                    borderRadius: 8,
+                    backgroundColor: THEME.cardSubtle,
+                    borderWidth: 1,
+                    borderColor: THEME.border,
+                    gap: 4,
+                  }}
+                >
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: THEME.ink }}>{c.label}</Text>
+                    <StatusPill label={pillLabel} tone={pillTone} />
+                  </View>
+                  <Text style={{ fontSize: 11, color: THEME.inkMuted }}>{c.detail}</Text>
                 </View>
-                <Text style={{ fontSize: 11, color: THEME.inkMuted }}>{c.detail}</Text>
-              </View>
-            ))}
+              );
+            })}
           </Card>
         )}
       </Scroll>

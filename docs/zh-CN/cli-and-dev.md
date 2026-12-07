@@ -9,8 +9,9 @@
 所有命令均支持全局 `--json` 参数输出结构化 JSON。
 
 ```bash
-# 环境诊断（检查安装路径、版本、Developer Mode、补丁状态与日志验收）
+# 环境诊断（检查安装路径、目标签名、实际运行副本、补丁状态与日志验收；支持 --app-path 指定 Magpie 内嵌副本）
 claudeforge diagnose
+claudeforge --app-path "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app" diagnose
 
 # 检查官网最新版本 / 拉取官网多通道与历史版本目录
 claudeforge check

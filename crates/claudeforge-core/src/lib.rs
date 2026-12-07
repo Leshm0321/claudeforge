@@ -11,7 +11,7 @@ pub mod scheduler;
 pub use config::{AutoPolicy, ForgeConfig};
 pub use error::{ForgeError, ForgeResult};
 pub use pipeline::{BuildOptions, BuildReport, DryRunReport, ForgeService, RestoreReport};
-pub use platform::{EnvironmentDiagnosis, LogVerifyReport};
+pub use platform::{EnvironmentDiagnosis, LogVerifyReport, MacosCodeSignInfo, RunningAppBundle};
 pub use recipe::RecipeManifest;
 pub use resolver::{OfficialReleaseInfo, ReleaseCatalogItem};
 pub use scheduler::{SchedulerDaemon, SchedulerEvent, SchedulerSnapshot};

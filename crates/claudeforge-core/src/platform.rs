@@ -9,13 +9,40 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+fn default_diag_status() -> String {
+    "warn".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagItem {
     pub key: String,
     pub label: String,
     pub ok: bool,
+    #[serde(default = "default_diag_status")]
+    pub status: String,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacosCodeSignInfo {
+    pub target_path: String,
+    pub identifier: Option<String>,
+    pub team_identifier: Option<String>,
+    pub signature_kind: String,
+    pub authorities: Vec<String>,
+    pub cdhash: Option<String>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningAppBundle {
+    pub pid: u32,
+    pub bundle_path: String,
+    pub executable_path: String,
+    pub code_sign: Option<MacosCodeSignInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,6 +70,10 @@ pub struct EnvironmentDiagnosis {
     pub developer_mode_enabled: Option<bool>,
     pub declared_locales: Vec<String>,
     pub current_claude_locale: Option<String>,
+    #[serde(default)]
+    pub target_code_sign: Option<MacosCodeSignInfo>,
+    #[serde(default)]
+    pub running_apps: Vec<RunningAppBundle>,
     pub checks: Vec<DiagItem>,
     pub log_verify: LogVerifyReport,
 }
@@ -1016,14 +1047,25 @@ pub fn verify_main_logs() -> LogVerifyReport {
         })
         .unwrap_or(0);
 
-    let summary = if chicago_enabled && teach_mode_detected {
+    let summary = if cfg!(target_os = "macos") {
+        if chicago_enabled && teach_mode_detected {
+            format!(
+                "补丁门控生效（chicago enabled=true, computer_*={computer_tool_count}, Browser={browser_tool_count}；系统辅助功能权限未验证，请以实际截图为准）"
+            )
+        } else if chicago_enabled {
+            format!(
+                "补丁门控已启用（computer_*={computer_tool_count}, Browser={browser_tool_count}；系统辅助功能权限未验证，请以实际截图为准）"
+            )
+        } else {
+            "日志中暂未检测到 chicago enabled=true（重启 Claude 后再刷新验收；系统隐私权限仍需实际截图确认）"
+                .into()
+        }
+    } else if chicago_enabled && teach_mode_detected {
         format!(
             "3p 补丁已验证生效（chicago enabled=true, computer_*={computer_tool_count}, Browser={browser_tool_count}）"
         )
     } else if chicago_enabled {
-        format!(
-            "chicago 已启用（computer_*={computer_tool_count}, Browser={browser_tool_count}）"
-        )
+        format!("chicago 已启用（computer_*={computer_tool_count}, Browser={browser_tool_count}）")
     } else {
         "日志中暂未检测到 chicago enabled=true（重启 Claude 后再刷新验收）".into()
     };
@@ -1254,6 +1296,235 @@ pub fn clear_claude_locale_lock() -> ForgeResult<()> {
     Ok(())
 }
 
+pub const ANTHROPIC_TEAM_ID: &str = "Q6L2SF6YDW";
+
+/// Parse `codesign -dvv <bundle>` output into structured signing identity metadata.
+pub fn parse_codesign_dvv_output(target_path: &str, output: &str) -> MacosCodeSignInfo {
+    let mut identifier = None;
+    let mut team_identifier = None;
+    let mut signature_raw = None;
+    let mut authorities = Vec::new();
+    let mut cdhash = None;
+    let mut not_signed = false;
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.contains("code object is not signed at all") {
+            not_signed = true;
+            continue;
+        }
+        if let Some(val) = line.strip_prefix("Identifier=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                identifier = Some(v.to_owned());
+            }
+        } else if let Some(val) = line.strip_prefix("TeamIdentifier=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                team_identifier = Some(v.to_owned());
+            }
+        } else if let Some(val) = line.strip_prefix("Signature=") {
+            signature_raw = Some(val.trim().to_ascii_lowercase());
+        } else if let Some(val) = line.strip_prefix("Authority=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                authorities.push(v.to_owned());
+            }
+        } else if let Some(val) = line.strip_prefix("CDHash=") {
+            let v = val.trim();
+            if !v.is_empty() {
+                cdhash = Some(v.to_owned());
+            }
+        }
+    }
+
+    let is_adhoc = signature_raw.as_deref() == Some("adhoc");
+    let team_is_set = team_identifier
+        .as_deref()
+        .is_some_and(|t| !t.eq_ignore_ascii_case("not set") && !t.is_empty());
+
+    let signature_kind = if not_signed {
+        "unsigned"
+    } else if team_identifier.as_deref() == Some(ANTHROPIC_TEAM_ID) {
+        "official_anthropic"
+    } else if is_adhoc {
+        "adhoc"
+    } else if !authorities.is_empty() && team_is_set {
+        "developer_id"
+    } else if !authorities.is_empty() {
+        "self_signed"
+    } else {
+        "unknown"
+    }
+    .to_owned();
+
+    let id_disp = identifier.as_deref().unwrap_or("-");
+    let team_disp = team_identifier.as_deref().unwrap_or("-");
+    let cdhash_short = cdhash
+        .as_deref()
+        .map(|h| &h[..h.len().min(12)])
+        .unwrap_or("-");
+    let summary = match signature_kind.as_str() {
+        "official_anthropic" => format!(
+            "Anthropic 官方签名 (Identifier={id_disp}, Team={team_disp})"
+        ),
+        "adhoc" => format!(
+            "ad-hoc 重签 (Identifier={id_disp}, Team={team_disp}, CDHash={cdhash_short})"
+        ),
+        "developer_id" | "self_signed" => {
+            let auth = authorities.first().map(String::as_str).unwrap_or("-");
+            format!(
+                "自定义证书签名 ({signature_kind}: {auth}, Identifier={id_disp}, Team={team_disp}, CDHash={cdhash_short})"
+            )
+        }
+        "unsigned" => "未签名 (unsigned)".into(),
+        _ => format!("未知签名 (Identifier={id_disp}, Team={team_disp})"),
+    };
+
+    MacosCodeSignInfo {
+        target_path: target_path.to_owned(),
+        identifier,
+        team_identifier,
+        signature_kind,
+        authorities,
+        cdhash,
+        summary,
+    }
+}
+
+/// Parse `ps -axo pid=,comm=` output for running main `Claude.app` bundles (including nested Magpie copies).
+pub fn parse_macos_running_claude_apps(ps_output: &str) -> Vec<RunningAppBundle> {
+    let mut found = Vec::new();
+    let suffix = "/Contents/MacOS/Claude";
+    for raw_line in ps_output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(pid_str) = parts.next() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.trim().parse::<u32>() else {
+            continue;
+        };
+        let Some(exec_raw) = parts.next() else {
+            continue;
+        };
+        let exec_path = exec_raw.trim();
+        let Some(bundle_root) = exec_path.strip_suffix(suffix) else {
+            continue;
+        };
+        if !bundle_root.ends_with("/Claude.app") && bundle_root != "Claude.app" {
+            continue;
+        }
+        if found
+            .iter()
+            .any(|x: &RunningAppBundle| x.pid == pid && x.bundle_path == bundle_root)
+        {
+            continue;
+        }
+        found.push(RunningAppBundle {
+            pid,
+            bundle_path: bundle_root.to_owned(),
+            executable_path: exec_path.to_owned(),
+            code_sign: None,
+        });
+    }
+    found
+}
+
+/// Warn before macOS re-signing whenever the signing identity (or ad-hoc CDHash) will change,
+/// breaking existing macOS Accessibility / Screen Recording `csreq` grants.
+pub fn describe_macos_resign_identity_warning(
+    current: Option<&MacosCodeSignInfo>,
+    configured_identity: Option<&str>,
+) -> Option<String> {
+    let custom_id = configured_identity
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "-");
+    let target_desc = match custom_id {
+        Some(id) => format!("自定义证书 `{id}`"),
+        None => "ad-hoc (`-`, TeamIdentifier=not set)".to_owned(),
+    };
+
+    match current {
+        Some(info) if info.signature_kind == "official_anthropic" => Some(format!(
+            "当前目标 `{}` 为 Anthropic 官方签名（TeamIdentifier={ANTHROPIC_TEAM_ID}）；使用 {target_desc} 重签后签名身份与 csreq 条件将发生变化，官方版已有的 macOS 辅助功能 / 录屏授权将不再适用（不会自动沿用，也不会自动重置 TCC）。构建完成后需在系统设置中移除旧的 Claude 授权并重新添加实际运行的 .app 后以实际截图验收。",
+            info.target_path
+        )),
+        Some(info) if info.signature_kind == "adhoc" && custom_id.is_none() => Some(format!(
+            "当前目标 `{}` 为 ad-hoc 签名；再次 ad-hoc 重签会生成新的 CDHash，先前绑定的 macOS 辅助功能授权可能失效并需在系统设置中移除旧条目后重新添加。",
+            info.target_path
+        )),
+        Some(info) => Some(format!(
+            "当前目标 `{}` 将使用 {target_desc} 重签（原签名: {}）；若签名身份或证书链发生变化，已有 macOS 辅助功能授权可能失效，完成后请以实际截图验收。",
+            info.target_path, info.summary
+        )),
+        None => Some(format!(
+            "即将使用 {target_desc} 重签 macOS Claude.app；重签会改变原签名身份（csreq），不能沿用 Anthropic 官方版的辅助功能 / 录屏授权。"
+        )),
+    }
+}
+
+/// Inspect the code signature of a macOS `.app` bundle via `codesign -dvv` (zero TCC access).
+pub fn inspect_macos_code_sign(app_path: &Path) -> Option<MacosCodeSignInfo> {
+    #[cfg(target_os = "macos")]
+    {
+        if !app_path.exists() {
+            return None;
+        }
+        let out = Command::new("codesign")
+            .args(["-dvv"])
+            .arg(app_path)
+            .output()
+            .ok()?;
+        let mut combined = String::from_utf8_lossy(&out.stdout).into_owned();
+        if !out.stderr.is_empty() {
+            combined.push('\n');
+            combined.push_str(&String::from_utf8_lossy(&out.stderr));
+        }
+        if combined.trim().is_empty() {
+            return None;
+        }
+        Some(parse_codesign_dvv_output(
+            &app_path.display().to_string(),
+            &combined,
+        ))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_path;
+        None
+    }
+}
+
+/// Detect running `Claude.app` main processes (including Magpie-embedded `Contents/Helpers/Claude.app`) via `ps`.
+pub fn detect_running_macos_claude_apps() -> Vec<RunningAppBundle> {
+    #[cfg(target_os = "macos")]
+    {
+        let Ok(out) = Command::new("ps").args(["-axo", "pid=,comm="]).output() else {
+            return Vec::new();
+        };
+        if !out.status.success() {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut apps = parse_macos_running_claude_apps(&text);
+        for app in &mut apps {
+            app.code_sign = inspect_macos_code_sign(Path::new(&app.bundle_path));
+        }
+        apps
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Vec::new()
+    }
+}
+
 pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> EnvironmentDiagnosis {
     let install_dir = default_install_dir(cfg);
     let (asar_path, exe_path) = resolve_asar_and_exe(&install_dir);
@@ -1268,12 +1539,15 @@ pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> Envir
     let declared_locales = detect_declared_locales(&install_dir);
     let current_claude_locale = read_current_claude_locale();
     let log_verify = verify_main_logs();
+    let target_code_sign = inspect_macos_code_sign(&install_dir);
+    let running_apps = detect_running_macos_claude_apps();
 
     let mut checks = vec![
         DiagItem {
             key: "install_dir".into(),
-            label: "Claude 安装目录".into(),
+            label: "目标 Claude 安装路径".into(),
             ok: asar_exists,
+            status: if asar_exists { "ok" } else { "warn" }.into(),
             detail: if asar_exists {
                 format!("已就绪: {}", install_dir.display())
             } else {
@@ -1284,8 +1558,9 @@ pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> Envir
             key: "patch_status".into(),
             label: "CU/BU 补丁状态".into(),
             ok: is_patched,
+            status: if is_patched { "ok" } else { "warn" }.into(),
             detail: if is_patched {
-                "已注入 3p Computer Use & Browser Use 补丁".into()
+                "补丁已生效（仅代表 3p CU/BU 开关已写入 app.asar，不代表系统权限已授权）".into()
             } else if asar_exists {
                 "原版未打补丁".into()
             } else {
@@ -1299,6 +1574,7 @@ pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> Envir
             key: "developer_mode".into(),
             label: "Windows 开发者模式".into(),
             ok: dev_mode,
+            status: if dev_mode { "ok" } else { "warn" }.into(),
             detail: if dev_mode {
                 "已开启（支持松散 MSIX 注册）".into()
             } else {
@@ -1309,10 +1585,99 @@ pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> Envir
 
     checks.push(DiagItem {
         key: "log_verify".into(),
-        label: "运行日志验收".into(),
+        label: "运行日志验收（补丁门控）".into(),
         ok: log_verify.chicago_enabled,
+        status: if log_verify.chicago_enabled {
+            "ok"
+        } else {
+            "unverified"
+        }
+        .into(),
         detail: log_verify.summary.clone(),
     });
+
+    if cfg!(target_os = "macos") {
+        let (sign_ok, sign_status, sign_detail) = match &target_code_sign {
+            Some(info) if info.signature_kind == "official_anthropic" => (
+                true,
+                "ok".to_owned(),
+                format!("{} -> {}", install_dir.display(), info.summary),
+            ),
+            Some(info) => (
+                false,
+                "warn".to_owned(),
+                format!(
+                    "{} -> {}（签名身份已变更，无法沿用 Anthropic 官方 {ANTHROPIC_TEAM_ID} 的辅助功能授权）",
+                    install_dir.display(),
+                    info.summary
+                ),
+            ),
+            None => (
+                false,
+                "unverified".to_owned(),
+                format!("未获取到目标签名信息: {}", install_dir.display()),
+            ),
+        };
+        checks.push(DiagItem {
+            key: "macos_target_sign".into(),
+            label: "目标 App 签名身份".into(),
+            ok: sign_ok,
+            status: sign_status,
+            detail: sign_detail,
+        });
+
+        let norm_target = install_dir.to_string_lossy().trim_end_matches('/').to_owned();
+        let (run_ok, run_status, run_detail) = if running_apps.is_empty() {
+            (
+                false,
+                "unverified".to_owned(),
+                "当前未检测到运行中的 Claude 进程（启动目标 App 或 Magpie 后刷新可核对实际运行副本）".into(),
+            )
+        } else {
+            let mismatch = running_apps
+                .iter()
+                .any(|a| a.bundle_path.trim_end_matches('/') != norm_target);
+            let lines: Vec<String> = running_apps
+                .iter()
+                .map(|a| {
+                    let s = a
+                        .code_sign
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("签名未知");
+                    format!("PID {} · {} ({s})", a.pid, a.bundle_path)
+                })
+                .collect();
+            if mismatch {
+                (
+                    false,
+                    "warn".to_owned(),
+                    format!(
+                        "检测到运行副本与目标路径 {} 不一致（如 Magpie 内嵌副本）: {} — 授权必须授予实际运行的 .app",
+                        install_dir.display(),
+                        lines.join(" | ")
+                    ),
+                )
+            } else {
+                (true, "ok".to_owned(), lines.join(" | "))
+            }
+        };
+        checks.push(DiagItem {
+            key: "macos_running_copy".into(),
+            label: "实际运行副本与签名".into(),
+            ok: run_ok,
+            status: run_status,
+            detail: run_detail,
+        });
+
+        checks.push(DiagItem {
+            key: "macos_accessibility".into(),
+            label: "系统辅助功能授权（目标 Claude 进程）".into(),
+            ok: false,
+            status: "unverified".into(),
+            detail: "未验证（常规诊断不读取 TCC.db、不要求完全磁盘访问，也不以 ClaudeForge/CLI 自身权限代表 Claude；重签后会因 csreq 不匹配导致原授权失效，请在目标副本内实际发起 Computer Use 截图确认，若提示未授权请移除旧 Claude 条目并重新添加实际运行的 .app）".into(),
+        });
+    }
 
     EnvironmentDiagnosis {
         os: std::env::consts::OS.to_owned(),
@@ -1326,6 +1691,8 @@ pub fn diagnose_environment(cfg: &ForgeConfig, recipe: &RecipeManifest) -> Envir
         developer_mode_enabled,
         declared_locales,
         current_claude_locale,
+        target_code_sign,
+        running_apps,
         checks,
         log_verify,
     }
@@ -1551,5 +1918,93 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_codesign_dvv_official_adhoc_and_self_signed() {
+        let official = "\
+Executable=/Applications/Claude.app/Contents/MacOS/Claude
+Identifier=com.anthropic.claudefordesktop
+Authority=Developer ID Application: Anthropic PBC (Q6L2SF6YDW)
+TeamIdentifier=Q6L2SF6YDW
+CDHash=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+";
+        let o = parse_codesign_dvv_output("/Applications/Claude.app", official);
+        assert_eq!(o.signature_kind, "official_anthropic");
+        assert_eq!(o.team_identifier.as_deref(), Some("Q6L2SF6YDW"));
+        assert_eq!(o.identifier.as_deref(), Some("com.anthropic.claudefordesktop"));
+
+        let adhoc = "\
+Executable=/Applications/Claude Magpie.app/Contents/Helpers/Claude.app/Contents/MacOS/Claude
+Identifier=com.anthropic.claudefordesktop
+Signature=adhoc
+TeamIdentifier=not set
+CDHash=1234567890abcdef1234567890abcdef12345678
+";
+        let a = parse_codesign_dvv_output(
+            "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app",
+            adhoc,
+        );
+        assert_eq!(a.signature_kind, "adhoc");
+        assert_eq!(a.team_identifier.as_deref(), Some("not set"));
+        assert!(a.summary.contains("ad-hoc"));
+
+        let self_signed = "\
+Identifier=com.anthropic.claudefordesktop
+Authority=ClaudeForge Local Signer
+TeamIdentifier=not set
+CDHash=fedcba9876543210fedcba9876543210fedcba98
+";
+        let s = parse_codesign_dvv_output("/Applications/Claude.app", self_signed);
+        assert_eq!(s.signature_kind, "self_signed");
+        assert_eq!(s.authorities, vec!["ClaudeForge Local Signer"]);
+    }
+
+    #[test]
+    fn parses_running_macos_claude_and_magpie_embedded_apps() {
+        let ps = "\
+  101 /Applications/Claude.app/Contents/MacOS/Claude
+  102 /Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper
+  205 /Applications/Claude Magpie.app/Contents/Helpers/Claude.app/Contents/MacOS/Claude
+  206 /Applications/Claude Magpie.app/Contents/MacOS/Claude Magpie
+  309 /usr/libexec/PerfPowerServices
+";
+        let apps = parse_macos_running_claude_apps(ps);
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].pid, 101);
+        assert_eq!(apps[0].bundle_path, "/Applications/Claude.app");
+        assert_eq!(apps[1].pid, 205);
+        assert_eq!(
+            apps[1].bundle_path,
+            "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app"
+        );
+    }
+
+    #[test]
+    fn warns_when_macos_resign_changes_identity_or_adhoc_cdhash() {
+        let official = MacosCodeSignInfo {
+            target_path: "/Applications/Claude.app".into(),
+            identifier: Some("com.anthropic.claudefordesktop".into()),
+            team_identifier: Some("Q6L2SF6YDW".into()),
+            signature_kind: "official_anthropic".into(),
+            authorities: vec!["Developer ID Application: Anthropic PBC (Q6L2SF6YDW)".into()],
+            cdhash: Some("1111222233334444".into()),
+            summary: "Anthropic 官方签名".into(),
+        };
+        let w1 = describe_macos_resign_identity_warning(Some(&official), None).unwrap();
+        assert!(w1.contains("Q6L2SF6YDW"));
+        assert!(w1.contains("不再适用"));
+
+        let adhoc = MacosCodeSignInfo {
+            target_path: "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app".into(),
+            identifier: Some("com.anthropic.claudefordesktop".into()),
+            team_identifier: Some("not set".into()),
+            signature_kind: "adhoc".into(),
+            authorities: Vec::new(),
+            cdhash: Some("abcdef123456".into()),
+            summary: "ad-hoc".into(),
+        };
+        let w2 = describe_macos_resign_identity_warning(Some(&adhoc), None).unwrap();
+        assert!(w2.contains("CDHash"));
     }
 }

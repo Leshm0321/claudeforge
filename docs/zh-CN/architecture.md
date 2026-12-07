@@ -18,6 +18,7 @@ flowchart LR
 ### 幂等重建机制
 1. 每个版本（如 `18.35363.2.0`、`18.44023.0`）都会在备份目录（Windows 为 `%LOCALAPPDATA%\ClaudeForge\backups\<version>`，macOS 为 `~/Library/Application Support/ClaudeForge/backups/<version>`）单独保存未修改的原版 `app.asar` 与主程序。
 2. 每次执行 `build` 都会先恢复原版，再在内存中使用 [default-recipes.json](../../recipes/default-recipes.json)（`SIMD memmem` 锚点窗口加速）打补丁，随后做 JS 语法词法自检与全量 SHA-256 重算复验。
+3. **macOS 签名与 TCC 说明**：重签（如由 Anthropic 官方 `Q6L2SF6YDW` 变为 `adhoc`）会导致系统辅助功能 `csreq` 签名条件失效，官方旧授权无法自动继承；详见 [FAQ](faq.md)。
 
 ---
 

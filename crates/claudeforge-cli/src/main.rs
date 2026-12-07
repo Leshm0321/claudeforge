@@ -14,6 +14,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Override target Claude app path (e.g. "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app")
+    #[arg(long, global = true)]
+    app_path: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
 }
@@ -89,6 +93,13 @@ fn main() -> ExitCode {
 
 fn run(cli: Cli) -> claudeforge_core::ForgeResult<()> {
     let mut service = ForgeService::load()?;
+    if let Some(custom_path) = cli.app_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if cfg!(target_os = "macos") {
+            service.config.macos_app_path = Some(custom_path.to_owned());
+        } else {
+            service.config.windows_install_dir = Some(custom_path.to_owned());
+        }
+    }
 
     match cli.command {
         Commands::Diagnose => {
@@ -106,8 +117,27 @@ fn run(cli: Cli) -> claudeforge_core::ForgeResult<()> {
                     diag.installed_version.as_deref().unwrap_or("unknown")
                 );
                 println!("  Patched     : {}", diag.is_patched);
+                if let Some(sign) = &diag.target_code_sign {
+                    println!("  Target Sign : {}", sign.summary);
+                }
+                for app in &diag.running_apps {
+                    let sign_summary = app
+                        .code_sign
+                        .as_ref()
+                        .map(|c| c.summary.as_str())
+                        .unwrap_or("unknown");
+                    println!(
+                        "  Running Copy: PID {} -> {} ({sign_summary})",
+                        app.pid, app.bundle_path
+                    );
+                }
                 for c in &diag.checks {
-                    let mark = if c.ok { "OK" } else { "!!" };
+                    let mark = match c.status.as_str() {
+                        "ok" => "OK",
+                        "unverified" => "UNVERIFIED",
+                        "error" => "ERR",
+                        _ => "WARN",
+                    };
                     println!("  [{mark}] {}: {}", c.label, c.detail);
                 }
             }

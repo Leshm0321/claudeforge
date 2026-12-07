@@ -43,8 +43,27 @@ Claude Desktop 在 Windows 上会运行后台系统服务 `CoworkVMService`（`N
 
 ---
 
-### 5. 验收 Computer Use / Browser Use 需要注意什么？
+### 5. macOS 系统设置里“辅助功能”开关已打开，为什么 Computer Use 仍报 `Accessibility permission(s) are still not granted`？
+
+macOS 隐私授权（TCC）除了记录开关与 Bundle ID（`com.anthropic.claudefordesktop`），还会绑定代码签名条件（`csreq`）。官方版由 Anthropic Developer ID 签名（`TeamIdentifier=Q6L2SF6YDW`），而默认重签使用 ad-hoc 签名（`Signature=adhoc`、`TeamIdentifier=not set`）。**官方签名版的允许记录无法沿用给重签后的进程。**
+
+**通过 macOS 正常授权流程恢复的步骤（无需修改 TCC.db，也无需 `tccutil reset`）：**
+1. **完全退出** Claude 及宿主启动器（如 **Claude Magpie**）。
+2. 打开 **系统设置 → 隐私与安全性 → 辅助功能**。
+3. 选中列表中已有的 **`Claude`**，点击 **`−`** **彻底移除旧条目**（仅反复开关旧条目无法更新底层 `csreq` 条件）。
+4. 点击 **`+`** 添加**实际运行的那一份 `.app` 包**（可用 `claudeforge diagnose` 核对实际运行路径）：
+   - 普通安装：选择 `/Applications/Claude.app`；
+   - Claude Magpie 启动的内嵌副本：在选文件弹窗按 **`⌘⇧G`**，输入 `/Applications/Claude Magpie.app/Contents/Helpers/Claude.app`（按本机 Magpie 实际路径调整）并添加。
+5. 确认开关处于打开状态，重新启动 Claude / Magpie，在会话内**实际请求一次 Computer Use 桌面截图**确认可生成截图（不要只看 `chicago enabled=true` 日志）。
+
+**局限与再次打补丁说明：**
+- 使用默认 ad-hoc（`-`）重签时，每次重打补丁都会产生新的 `CDHash`，因此后续更新版本或再次重签通常需要重复第 1–5 步重新添加授权。
+- 若在 `~/Library/Application Support/ClaudeForge/config.json` 中配置稳定的本地代码签名证书（`macosSignIdentity`），虽同样无法继承 Anthropic 官方的旧授权（首次仍需移除旧条目并重加一次），但保持证书链不变可减少再次补丁后 `CDHash` 失效的概率（需以实际截图复测为准）。
+
+---
+
+### 6. 验收 Computer Use / Browser Use 需要注意什么？
 
 1. 构建并自动重启 Claude Desktop 后，**请务必新建一个 Code 或 Cowork 对话**（旧对话会沿用补丁前缓存的 MCP 工具列表）。
-2. 可执行 `claudeforge verify` 确认日志输出 `chicago enabled=true`。
-3. 尝试让 Claude 截取桌面（验证 Computer Use）或在内置浏览器打开外部网页（验证 Browser Use）。
+2. 运行 `claudeforge diagnose`（若使用 Magpie 内嵌副本可加 `--app-path "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app"`）分别核对「补丁门控生效」「目标签名身份」和「实际运行副本」，注意系统隐私授权始终以实测截图为准。
+3. 在新对话中让 Claude 实际截取桌面（验证 Computer Use）或在内置浏览器打开外部网页（验证 Browser Use）。

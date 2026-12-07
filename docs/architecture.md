@@ -19,6 +19,9 @@ flowchart LR
 1. Every version (`18.35363.2.0`, `18.44023.0`, etc.) stores its unmodified `app.asar` and native host binary inside a version-isolated backup directory (`%LOCALAPPDATA%\ClaudeForge\backups\<version>` on Windows, `~/Library/Application Support/ClaudeForge/backups/<version>` on macOS).
 2. Re-running `build` restores the clean backup first, applies [default-recipes.json](../recipes/default-recipes.json) in memory using SIMD `memmem` anchor windows, validates JS token balance, recomputes all block/header SHA-256 digests, and re-verifies every entry after disk write.
 
+### Platform Integrity & Signing Caveats
+- **macOS (Electron 45+)**: After patching `app.asar` and updating `Contents/Info.plist`, ClaudeForge recomputes the `ElectronAsarIntegrity` SHA-256 across all Mach-O slices of `Electron Framework` before `codesign`. Note that changing the signature (e.g., Anthropic Developer ID `Q6L2SF6YDW` → `adhoc`) invalidates prior macOS Accessibility/Screen Recording `csreq` grants; see [FAQ](faq.md#5-why-does-macos-computer-use-still-report-accessibility-permissions-are-still-not-granted-after-enabling-the-toggle).
+
 ---
 
 ## 3P / Third-Party Gateway Compatibility Scope

@@ -9,8 +9,9 @@
 All commands support the global `--json` flag for machine-readable automation output.
 
 ```bash
-# Environment diagnosis (install path, version, Developer Mode, patch & log checks)
+# Environment diagnosis (install path, signing identity, running copy, patch & log checks)
 claudeforge diagnose
+claudeforge --app-path "/Applications/Claude Magpie.app/Contents/Helpers/Claude.app" diagnose
 
 # Check latest Stable official release
 claudeforge check
